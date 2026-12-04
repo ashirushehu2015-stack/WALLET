@@ -46,6 +46,19 @@ const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes lockout
 
 export class VASTransactionService {
   /**
+   * Resolves the authoritative double-entry clearing asset ledger account name for a VAS provider.
+   * Preserves VTPASS_CLEARING_ASSET for VTpass and legacy rows (providerId === null),
+   * while supporting provider-specific clearing accounts (e.g., RIZPAY_CLEARING_ASSET) for future providers.
+   */
+  public static resolveProviderClearingAccountName(providerName?: string | null): string {
+    const normalized = (providerName || 'VTPASS').trim().toUpperCase();
+    if (normalized === 'VTPASS') {
+      return 'VTPASS_CLEARING_ASSET';
+    }
+    return `${normalized}_CLEARING_ASSET`;
+  }
+
+  /**
    * Helper to verify customer transaction PIN with strict validation, attempt limits and lockout.
    * REMOVED: Default 1234 fallback completely eliminated.
    */
@@ -109,18 +122,53 @@ export class VASTransactionService {
   }
 
   /**
-   * Set or update customer transaction PIN
+   * Set or update customer transaction PIN.
+   * - First-time setup (user.transactionPinHash === null): allowed directly.
+   * - Existing PIN overwrite: requires valid currentPin (subject to lockout) OR valid account password.
    */
-  static async setTransactionPin(userId: string, newPin: string): Promise<void> {
+  static async setTransactionPin(
+    userId: string,
+    newPin: string,
+    verification?: { currentPin?: string; password?: string }
+  ): Promise<void> {
     if (!/^\d{4}$/.test(newPin)) {
       throw new Error('Transaction PIN must be exactly 4 numeric digits.');
     }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new Error('User not found.');
+    }
+
+    if (user.transactionPinHash) {
+      const hasCurrentPin = Boolean(verification?.currentPin);
+      const hasPassword = Boolean(verification?.password);
+
+      if (!hasCurrentPin && !hasPassword) {
+        throw new Error(
+          'Existing transaction PIN cannot be overwritten without verification. Provide currentPin or account password.'
+        );
+      }
+
+      if (hasCurrentPin) {
+        const pinCheck = await this.verifyUserPin(user, verification!.currentPin!);
+        if (!pinCheck.valid) {
+          throw new Error(pinCheck.reason || 'Current transaction PIN is incorrect.');
+        }
+      } else if (hasPassword) {
+        const passwordMatch = await bcrypt.compare(verification!.password!, user.passwordHash);
+        if (!passwordMatch) {
+          throw new Error('Account password verification failed.');
+        }
+      }
+    }
+
     const hash = await bcrypt.hash(newPin, 10);
     await prisma.user.update({
       where: { id: userId },
       data: { transactionPinHash: hash },
     });
-    // Reset lockout state when a new PIN is configured
+    // Reset lockout state only after authorized PIN update
     pinAttempts.delete(userId);
   }
 
@@ -141,6 +189,9 @@ export class VASTransactionService {
 
     if (!user || !user.walletAccount) {
       throw new Error('User or wallet account not found.');
+    }
+    if (user.status !== 'ACTIVE') {
+      throw new Error('Account is not active. Transactions are restricted.');
     }
 
     // 1. Verify Transaction PIN
@@ -238,18 +289,40 @@ export class VASTransactionService {
         },
       });
 
+      // Bind transactionReference to in-flight IdempotencyKey for crash-safe lease recovery
+      if (input.idempotencyKey) {
+        await tx.idempotencyKey.updateMany({
+          where: { userId, key: input.idempotencyKey },
+          data: { transactionReference: internalReference, operationType: 'VAS_AIRTIME' },
+        });
+      }
+
       return { vasTx, transaction, walletRow };
     });
 
     // PHASE 2: SUBMIT TO PROVIDER (OUTSIDE DATABASE TRANSACTION LOCK)
-    const providerResult = await provider.purchaseAirtime({
-      network: input.network,
-      recipientPhone,
-      amount,
-      customerPhone: user.phoneNumber,
-      internalReference,
-      requestId,
-    });
+    let providerResult: ProviderPurchaseResult;
+    try {
+      providerResult = await provider.purchaseAirtime({
+        network: input.network,
+        recipientPhone,
+        amount,
+        customerPhone: user.phoneNumber,
+        internalReference,
+        requestId,
+      });
+    } catch (providerErr: any) {
+      logger.error(`Unexpected provider exception during airtime purchase [${internalReference}]: ${providerErr.message}`);
+      providerResult = {
+        providerName: provider.providerName,
+        providerReference: requestId,
+        status: VASTransactionStatus.PENDING,
+        responseCode: 'PROVIDER_UNEXPECTED_ERROR',
+        responseMessage: providerErr.message || 'Unexpected provider error; awaiting requery verification',
+        providerCost: quote.providerCost,
+        rawPayload: { error: providerErr.message },
+      };
+    }
 
     // PHASE 3: FINALIZE OR RESOLVE STATUS
     if (providerResult.status === VASTransactionStatus.SUCCESSFUL) {
@@ -287,6 +360,9 @@ export class VASTransactionService {
 
     if (!user || !user.walletAccount) {
       throw new Error('User or wallet account not found.');
+    }
+    if (user.status !== 'ACTIVE') {
+      throw new Error('Account is not active. Transactions are restricted.');
     }
 
     // 1. Verify Transaction PIN
@@ -369,6 +445,7 @@ export class VASTransactionService {
           walletAccountId: walletRow.id,
           transactionId: transaction.id,
           providerId: providerRecord?.id,
+          productId: plan.productId,
           serviceType: VASServiceType.DATA,
           network: input.network,
           recipientPhone,
@@ -384,20 +461,42 @@ export class VASTransactionService {
         },
       });
 
+      // Bind transactionReference to in-flight IdempotencyKey for crash-safe lease recovery
+      if (input.idempotencyKey) {
+        await tx.idempotencyKey.updateMany({
+          where: { userId, key: input.idempotencyKey },
+          data: { transactionReference: internalReference, operationType: 'VAS_DATA' },
+        });
+      }
+
       return { vasTx, transaction, walletRow };
     });
 
     // PHASE 2: SUBMIT TO PROVIDER
-    const providerResult = await provider.purchaseData({
-      network: input.network,
-      recipientPhone,
-      amount: quote.providerCost,
-      variationCode: input.variationCode,
-      serviceId: input.serviceId || plan.serviceId,
-      customerPhone: user.phoneNumber,
-      internalReference,
-      requestId,
-    });
+    let providerResult: ProviderPurchaseResult;
+    try {
+      providerResult = await provider.purchaseData({
+        network: input.network,
+        recipientPhone,
+        amount: quote.providerCost,
+        variationCode: input.variationCode,
+        serviceId: input.serviceId || plan.serviceId,
+        customerPhone: user.phoneNumber,
+        internalReference,
+        requestId,
+      });
+    } catch (providerErr: any) {
+      logger.error(`Unexpected provider exception during data purchase [${internalReference}]: ${providerErr.message}`);
+      providerResult = {
+        providerName: provider.providerName,
+        providerReference: requestId,
+        status: VASTransactionStatus.PENDING,
+        responseCode: 'PROVIDER_UNEXPECTED_ERROR',
+        responseMessage: providerErr.message || 'Unexpected provider error; awaiting requery verification',
+        providerCost: quote.providerCost,
+        rawPayload: { error: providerErr.message },
+      };
+    }
 
     // PHASE 3: FINALIZE OR RESOLVE STATUS
     if (providerResult.status === VASTransactionStatus.SUCCESSFUL) {
@@ -423,7 +522,8 @@ export class VASTransactionService {
   }
 
   /**
-   * Finalize confirmed purchase: Posts Double-Entry Ledger Entry and updates transaction
+   * Finalize confirmed purchase: Posts Double-Entry Ledger Entry and updates transaction.
+   * Uses SELECT ... FOR UPDATE on vas_transactions to serialize against concurrent failReservation / requery calls.
    */
   private static async finalizePurchase(
     vasTxId: string,
@@ -431,25 +531,38 @@ export class VASTransactionService {
     walletAccount: any
   ) {
     await prisma.$transaction(async (tx) => {
+      // Acquire row-level lock on vas_transactions to prevent race with failReservation / concurrent webhooks
+      await tx.$queryRaw`
+        SELECT id FROM vas_transactions WHERE id = ${vasTxId} FOR UPDATE
+      `;
+
       const vasTx = await tx.vASTransaction.findUnique({
         where: { id: vasTxId },
-        include: { transaction: true },
+        include: { transaction: true, provider: true },
       });
 
-      if (!vasTx || vasTx.status === VASTransactionStatus.SUCCESSFUL) {
+      if (
+        !vasTx ||
+        vasTx.status === VASTransactionStatus.SUCCESSFUL ||
+        vasTx.status === VASTransactionStatus.FAILED ||
+        vasTx.status === VASTransactionStatus.REFUNDED
+      ) {
         return;
       }
 
-      // Retrieve System Ledger Accounts
-      const vtpassClearing = await tx.ledgerAccount.findUnique({
-        where: { name: 'VTPASS_CLEARING_ASSET' },
+      // Dynamically resolve provider clearing asset account (e.g., VTPASS_CLEARING_ASSET or RIZPAY_CLEARING_ASSET)
+      const clearingAccountName = this.resolveProviderClearingAccountName(
+        vasTx.provider?.name || providerResult.providerName
+      );
+      const providerClearingAccount = await tx.ledgerAccount.findUnique({
+        where: { name: clearingAccountName },
       });
       const vasCommissionIncome = await tx.ledgerAccount.findUnique({
         where: { name: 'VAS_COMMISSION_INCOME' },
       });
 
-      if (!vtpassClearing || !vasCommissionIncome) {
-        throw new Error('Required VAS system ledger accounts are missing.');
+      if (!providerClearingAccount || !vasCommissionIncome) {
+        throw new Error(`Required VAS system ledger accounts are missing (${clearingAccountName} / VAS_COMMISSION_INCOME).`);
       }
 
       const totalSellingPrice = Number(vasTx.sellingPrice);
@@ -459,7 +572,7 @@ export class VASTransactionService {
 
       // POST BALANCED DOUBLE-ENTRY JOURNAL ENTRY:
       // DEBIT: User Liability Account (Deducts customer wallet) -> totalSellingPrice
-      // CREDIT: VTPASS_CLEARING_ASSET (Reduces prefunded float at VTpass) -> providerCost
+      // CREDIT: <PROVIDER>_CLEARING_ASSET (Reduces prefunded float at provider) -> providerCost
       // CREDIT: VAS_COMMISSION_INCOME (Platform revenue/margin) -> commissionProfit
       // Verification: Debits (totalSellingPrice) === Credits (providerCost + commissionProfit)
       const journalEntry = await LedgerService.postJournalEntry(
@@ -473,7 +586,7 @@ export class VASTransactionService {
               amount: totalSellingPrice,
             },
             {
-              ledgerAccountId: vtpassClearing.id,
+              ledgerAccountId: providerClearingAccount.id,
               entryType: PostingType.CREDIT,
               amount: providerCost,
             },
@@ -511,19 +624,33 @@ export class VASTransactionService {
         });
       }
 
-      logger.info(`Successfully posted double-entry ledger for VAS [${vasTx.internalReference}]. Customer debited ₦${totalSellingPrice}.`);
+      logger.info(
+        `Successfully posted double-entry ledger for VAS [${vasTx.internalReference}] via ${clearingAccountName}. Customer debited ₦${totalSellingPrice}.`
+      );
     });
   }
 
   /**
-   * Release reservation when provider conclusively fails before debit
+   * Release reservation when provider conclusively fails before debit.
+   * Uses SELECT ... FOR UPDATE on vas_transactions to prevent overwriting a concurrent finalizePurchase.
    */
   private static async failReservation(vasTxId: string, providerResult: ProviderPurchaseResult) {
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM vas_transactions WHERE id = ${vasTxId} FOR UPDATE
+      `;
+
       const vasTx = await tx.vASTransaction.findUnique({
         where: { id: vasTxId },
       });
-      if (!vasTx) return;
+      if (
+        !vasTx ||
+        vasTx.status === VASTransactionStatus.FAILED ||
+        vasTx.status === VASTransactionStatus.SUCCESSFUL ||
+        vasTx.status === VASTransactionStatus.REFUNDED
+      ) {
+        return;
+      }
 
       await tx.vASTransaction.update({
         where: { id: vasTxId },
@@ -548,7 +675,8 @@ export class VASTransactionService {
   }
 
   /**
-   * Compensating Refund for Confirmed Post-Debit Failures
+   * Compensating Refund for Confirmed Post-Debit Failures.
+   * Uses SELECT ... FOR UPDATE and dynamically resolves provider clearing asset account.
    */
   static async refundVasTransaction(
     vasTxId: string,
@@ -556,9 +684,13 @@ export class VASTransactionService {
     initiatedBy: string
   ): Promise<any> {
     return await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM vas_transactions WHERE id = ${vasTxId} FOR UPDATE
+      `;
+
       const vasTx = await tx.vASTransaction.findUnique({
         where: { id: vasTxId },
-        include: { user: { include: { walletAccount: true } }, refund: true },
+        include: { user: { include: { walletAccount: true } }, refund: true, provider: true },
       });
 
       if (!vasTx) throw new Error('VAS transaction not found.');
@@ -570,15 +702,16 @@ export class VASTransactionService {
       const userWallet = vasTx.user.walletAccount;
       if (!userWallet) throw new Error('Customer wallet not found for refund.');
 
-      const vtpassClearing = await tx.ledgerAccount.findUnique({
-        where: { name: 'VTPASS_CLEARING_ASSET' },
+      const clearingAccountName = this.resolveProviderClearingAccountName(vasTx.provider?.name);
+      const providerClearingAccount = await tx.ledgerAccount.findUnique({
+        where: { name: clearingAccountName },
       });
       const vasCommissionIncome = await tx.ledgerAccount.findUnique({
         where: { name: 'VAS_COMMISSION_INCOME' },
       });
 
-      if (!vtpassClearing || !vasCommissionIncome) {
-        throw new Error('Required VAS system ledger accounts are missing for refund.');
+      if (!providerClearingAccount || !vasCommissionIncome) {
+        throw new Error(`Required VAS system ledger accounts are missing for refund (${clearingAccountName} / VAS_COMMISSION_INCOME).`);
       }
 
       const refundAmount = Number(vasTx.sellingPrice);
@@ -587,7 +720,7 @@ export class VASTransactionService {
       const refundRef = generateReference('RFD');
 
       // POST BALANCED COMPENSATING DOUBLE-ENTRY JOURNAL ENTRY:
-      // DEBIT: VTPASS_CLEARING_ASSET (Reverses clearing asset credit) -> providerCost
+      // DEBIT: <PROVIDER>_CLEARING_ASSET (Reverses clearing asset credit) -> providerCost
       // DEBIT: VAS_COMMISSION_INCOME (Reverses commission income) -> commissionProfit
       // CREDIT: User Liability Account (Restores customer wallet balance) -> refundAmount
       // Verification: Debits (providerCost + commissionProfit) === Credits (refundAmount)
@@ -597,7 +730,7 @@ export class VASTransactionService {
           description: `Compensating refund for failed ${vasTx.serviceType} [${vasTx.internalReference}]: ${reason}`,
           postings: [
             {
-              ledgerAccountId: vtpassClearing.id,
+              ledgerAccountId: providerClearingAccount.id,
               entryType: PostingType.DEBIT,
               amount: providerCost,
             },
@@ -652,35 +785,43 @@ export class VASTransactionService {
           details: {
             internalReference: vasTx.internalReference,
             refundReference: refundRef,
+            clearingAccount: clearingAccountName,
             amount: refundAmount,
             reason,
           },
         },
       });
 
-      logger.info(`Successfully processed compensating refund ₦${refundAmount} for [${vasTx.internalReference}].`);
+      logger.info(`Successfully processed compensating refund ₦${refundAmount} for [${vasTx.internalReference}] via ${clearingAccountName}.`);
       return refundRecord;
     });
   }
 
   /**
-   * Requery and verify state with VTpass
+   * Requery and verify state with the transaction's originating provider.
+   * When requestingUserId is supplied (customer endpoint), enforces strict ownership to prevent IDOR.
    */
-  static async requeryTransaction(reference: string) {
+  static async requeryTransaction(reference: string, requestingUserId?: string) {
     const vasTx = await prisma.vASTransaction.findFirst({
       where: {
+        ...(requestingUserId ? { userId: requestingUserId } : {}),
         OR: [{ internalReference: reference }, { providerReference: reference }],
       },
-      include: { user: { include: { walletAccount: true } } },
+      include: { user: { include: { walletAccount: true } }, provider: true },
     });
 
     if (!vasTx) throw new Error(`VAS transaction [${reference}] not found.`);
 
-    if (vasTx.status === VASTransactionStatus.SUCCESSFUL || vasTx.status === VASTransactionStatus.REFUNDED) {
+    if (
+      vasTx.status === VASTransactionStatus.SUCCESSFUL ||
+      vasTx.status === VASTransactionStatus.REFUNDED ||
+      vasTx.status === VASTransactionStatus.FAILED
+    ) {
       return vasTx;
     }
 
-    const provider = VASProviderFactory.getDefaultProvider();
+    const providerName = vasTx.provider?.name || 'VTPASS';
+    const provider = VASProviderFactory.getProvider(providerName);
     const requeryResult = await provider.verifyTransaction(vasTx.providerReference || vasTx.internalReference);
 
     if (requeryResult.status === VASTransactionStatus.SUCCESSFUL) {

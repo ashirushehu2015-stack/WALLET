@@ -13,6 +13,31 @@ import {
 } from '../vas.types';
 import { IVASProvider } from './provider.interface';
 
+export interface VTPassEnvironmentVerification {
+  baseUrl: string;
+  environment: string;
+  productionEndpointsDisabled: boolean;
+  vars: {
+    VTPASS_BASE_URL: { present: boolean; value: string; isSandbox: boolean };
+    VTPASS_API_KEY: { present: boolean; configured: boolean };
+    VTPASS_PUBLIC_KEY: { present: boolean; configured: boolean };
+    VTPASS_SECRET_KEY: { present: boolean; configured: boolean };
+    VTPASS_ENVIRONMENT: { present: boolean; value: string; isSandbox: boolean };
+  };
+  getHeadersReady: boolean;
+  postHeadersReady: boolean;
+}
+
+const VTPASS_SANDBOX_BASE_URL = 'https://sandbox.vtpass.com/api';
+const VTPASS_PRODUCTION_BASE_URL = 'https://vtpass.com/api';
+const PLACEHOLDER_VALUES = new Set([
+  'your_vtpass_api_key',
+  'your_vtpass_public_key',
+  'your_vtpass_secret_key',
+  'changeme',
+  'replace_me',
+]);
+
 export class VTPassProvider implements IVASProvider {
   readonly providerName = 'VTPASS';
   private client: AxiosInstance;
@@ -23,11 +48,15 @@ export class VTPassProvider implements IVASProvider {
   private environment: string;
 
   constructor() {
-    this.baseUrl = (process.env.VTPASS_BASE_URL || 'https://sandbox.vtpass.com/api').replace(/\/$/, '');
-    this.apiKey = process.env.VTPASS_API_KEY || '';
-    this.secretKey = process.env.VTPASS_SECRET_KEY || '';
-    this.publicKey = process.env.VTPASS_PUBLIC_KEY || '';
-    this.environment = process.env.VTPASS_ENVIRONMENT || 'sandbox';
+    const resolved = VTPassProvider.resolveSandboxConfig(
+      process.env.VTPASS_BASE_URL,
+      process.env.VTPASS_ENVIRONMENT
+    );
+    this.baseUrl = resolved.baseUrl;
+    this.environment = resolved.environment;
+    this.apiKey = VTPassProvider.cleanCredential(process.env.VTPASS_API_KEY);
+    this.secretKey = VTPassProvider.cleanCredential(process.env.VTPASS_SECRET_KEY);
+    this.publicKey = VTPassProvider.cleanCredential(process.env.VTPASS_PUBLIC_KEY);
 
     this.client = axios.create({
       baseURL: this.baseUrl,
@@ -36,33 +65,232 @@ export class VTPassProvider implements IVASProvider {
         'Content-Type': 'application/json',
       },
     });
+
+    // Security safeguard: strip credential headers from any AxiosError before it can be logged
+    this.client.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error?.config?.headers) {
+          for (const headerKey of Object.keys(error.config.headers)) {
+            if (/^(api-key|public-key|secret-key|authorization)$/i.test(headerKey)) {
+              error.config.headers[headerKey] = '[REDACTED]';
+            }
+          }
+        }
+        if (error?.request) {
+          delete error.request;
+        }
+        return Promise.reject(error);
+      }
+    );
+  }
+
+  /**
+   * Sanitizes a credential string read from process.env (strips quotes/whitespace and rejects placeholders)
+   */
+  private static cleanCredential(raw?: string): string {
+    if (!raw) return '';
+    const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+    if (!cleaned || PLACEHOLDER_VALUES.has(cleaned.toLowerCase())) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  /**
+   * Returns true ONLY when offline mock simulation is explicitly opted-in outside production.
+   * Production MUST NEVER silently simulate a provider purchase or verification.
+   */
+  static isMockSimulationAllowed(): boolean {
+    if (process.env.NODE_ENV === 'production') {
+      return false;
+    }
+    if (process.env.VTPASS_STRICT_LIVE === 'true') {
+      return false;
+    }
+    return process.env.VTPASS_ALLOW_MOCK_SIMULATION === 'true';
+  }
+
+  /**
+   * Resolves VTpass baseUrl and environment with a strict sandbox-by-default guard.
+   * Production endpoints (https://vtpass.com/api) are blocked unless VTPASS_ALLOW_PRODUCTION='true'
+   * is explicitly configured alongside VTPASS_ENVIRONMENT='production'.
+   */
+  static resolveSandboxConfig(
+    rawBaseUrl?: string,
+    rawEnv?: string
+  ): { baseUrl: string; environment: 'sandbox' | 'production'; blockedProductionAttempt: boolean } {
+    const cleanedUrl = (rawBaseUrl || VTPASS_SANDBOX_BASE_URL)
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/\/+$/, '');
+    const cleanedEnv = (rawEnv || 'sandbox')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .toLowerCase();
+
+    const allowProduction = process.env.VTPASS_ALLOW_PRODUCTION === 'true';
+    const isProductionUrl = cleanedUrl.toLowerCase() === VTPASS_PRODUCTION_BASE_URL;
+    const isProductionEnv = cleanedEnv === 'production';
+
+    if (allowProduction && isProductionUrl && isProductionEnv) {
+      return {
+        baseUrl: VTPASS_PRODUCTION_BASE_URL,
+        environment: 'production',
+        blockedProductionAttempt: false,
+      };
+    }
+
+    const isSandboxUrl = cleanedUrl.toLowerCase() === VTPASS_SANDBOX_BASE_URL;
+    const isSandboxEnv = cleanedEnv === 'sandbox';
+
+    if (!isSandboxUrl || !isSandboxEnv) {
+      logger.warn(
+        `VTpass production endpoint guard triggered: blocking non-sandbox config (url=${cleanedUrl}, env=${cleanedEnv}, allowProduction=${allowProduction}) and enforcing ${VTPASS_SANDBOX_BASE_URL} [sandbox].`
+      );
+      return {
+        baseUrl: VTPASS_SANDBOX_BASE_URL,
+        environment: 'sandbox',
+        blockedProductionAttempt: true,
+      };
+    }
+
+    return {
+      baseUrl: VTPASS_SANDBOX_BASE_URL,
+      environment: 'sandbox',
+      blockedProductionAttempt: false,
+    };
+  }
+
+  /**
+   * Refreshes credentials from process.env so runtime updates are always respected
+   */
+  private refreshCredentials(): { apiKey: string; publicKey: string; secretKey: string } {
+    const resolved = VTPassProvider.resolveSandboxConfig(
+      process.env.VTPASS_BASE_URL,
+      process.env.VTPASS_ENVIRONMENT
+    );
+    this.baseUrl = resolved.baseUrl;
+    this.environment = resolved.environment;
+    this.client.defaults.baseURL = this.baseUrl;
+
+    this.apiKey = VTPassProvider.cleanCredential(process.env.VTPASS_API_KEY);
+    this.publicKey = VTPassProvider.cleanCredential(process.env.VTPASS_PUBLIC_KEY);
+    this.secretKey = VTPassProvider.cleanCredential(process.env.VTPASS_SECRET_KEY);
+
+    return {
+      apiKey: this.apiKey,
+      publicKey: this.publicKey,
+      secretKey: this.secretKey,
+    };
+  }
+
+  /**
+   * Verifies the 5 VTpass environment variables and confirms credential readiness
+   * without ever exposing secret values.
+   */
+  verifyEnvironmentConfig(): VTPassEnvironmentVerification {
+    const { apiKey, publicKey, secretKey } = this.refreshCredentials();
+    const getHeaders = this.getAuthHeaders(false);
+    const postHeaders = this.getAuthHeaders(true);
+
+    return {
+      baseUrl: this.baseUrl,
+      environment: this.environment,
+      productionEndpointsDisabled:
+        this.baseUrl === VTPASS_SANDBOX_BASE_URL && this.environment === 'sandbox',
+      vars: {
+        VTPASS_BASE_URL: {
+          present: typeof process.env.VTPASS_BASE_URL === 'string' && process.env.VTPASS_BASE_URL.trim().length > 0,
+          value: `${this.baseUrl}/`,
+          isSandbox: this.baseUrl === VTPASS_SANDBOX_BASE_URL,
+        },
+        VTPASS_API_KEY: {
+          present: typeof process.env.VTPASS_API_KEY === 'string',
+          configured: Boolean(apiKey),
+        },
+        VTPASS_PUBLIC_KEY: {
+          present: typeof process.env.VTPASS_PUBLIC_KEY === 'string',
+          configured: Boolean(publicKey),
+        },
+        VTPASS_SECRET_KEY: {
+          present: typeof process.env.VTPASS_SECRET_KEY === 'string',
+          configured: Boolean(secretKey),
+        },
+        VTPASS_ENVIRONMENT: {
+          present: typeof process.env.VTPASS_ENVIRONMENT === 'string' && process.env.VTPASS_ENVIRONMENT.trim().length > 0,
+          value: this.environment,
+          isSandbox: this.environment === 'sandbox',
+        },
+      },
+      getHeadersReady: Boolean(getHeaders['api-key'] && getHeaders['public-key'] && !getHeaders['secret-key']),
+      postHeadersReady: Boolean(postHeaders['api-key'] && postHeaders['secret-key'] && !postHeaders['public-key']),
+    };
   }
 
   private getAuthHeaders(includeSecret = true): Record<string, string> {
-    const headers: Record<string, string> = {
-      'api-key': this.apiKey,
-    };
-    if (this.publicKey) {
-      headers['public-key'] = this.publicKey;
+    const { apiKey, publicKey, secretKey } = this.refreshCredentials();
+    const headers: Record<string, string> = {};
+    if (apiKey) {
+      headers['api-key'] = apiKey;
     }
-    if (includeSecret && this.secretKey) {
-      headers['secret-key'] = this.secretKey;
+    if (includeSecret) {
+      // POST requests require api-key and secret-key
+      if (secretKey) {
+        headers['secret-key'] = secretKey;
+      }
+    } else {
+      // GET requests require api-key and public-key
+      if (publicKey) {
+        headers['public-key'] = publicKey;
+      }
     }
     return headers;
   }
 
   /**
-   * Generates a VTpass compliant request_id:
-   * Format: YYYYMMDDHHmm + random alphanumeric string (minimum 8 chars)
+   * Generates a VTpass compliant request_id in Africa/Lagos (GMT+1) time:
+   * Format: YYYYMMDDHHmm (Africa/Lagos) + random alphanumeric string (minimum 8 chars)
    */
   generateRequestId(): string {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(
-      now.getMinutes()
-    )}`;
+    const formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(new Date());
+    const partMap: Record<string, string> = {};
+    for (const part of parts) {
+      partMap[part.type] = part.value;
+    }
+    const timestamp = `${partMap.year}${partMap.month}${partMap.day}${partMap.hour}${partMap.minute}`;
     const randomSuffix = Math.random().toString(36).substring(2, 10) + Date.now().toString(36).substring(4);
     return `${timestamp}${randomSuffix}`;
+  }
+
+  /**
+   * Queries VTpass read-only service catalogue (GET /services?identifier=airtime|data)
+   */
+  async getServiceCatalogue(identifier: 'airtime' | 'data'): Promise<any[]> {
+    try {
+      const res = await this.client.get(`/services?identifier=${encodeURIComponent(identifier)}`, {
+        headers: this.getAuthHeaders(false),
+      });
+      const data = res.data;
+      if (data?.response_description !== '000' || !Array.isArray(data?.content)) {
+        throw new Error(`Unexpected VTpass catalogue response: ${data?.response_description || 'UNKNOWN'}`);
+      }
+      return data.content;
+    } catch (error: any) {
+      const status = error.response?.status;
+      const safeMsg = `VTpass service catalogue error (${identifier}) [HTTP ${status || 'NETWORK_ERR'}]: ${error.message}`;
+      logger.error(safeMsg);
+      throw new Error(safeMsg);
+    }
   }
 
   /**
@@ -128,23 +356,18 @@ export class VTPassProvider implements IVASProvider {
     const serviceId = netConfig.dataServiceId;
 
     try {
-      if (!this.apiKey) {
-        logger.warn('VTpass API Key not configured. Returning verified fallback plans for test environment.');
-        return this.getFallbackPlans(network, serviceId);
-      }
-
       const res = await this.client.get(`/service-variations?serviceID=${serviceId}`, {
         headers: this.getAuthHeaders(false),
       });
 
       const data = res.data;
-      if (data.response_description !== '000' || !data.content?.varations) {
-        logger.warn(`VTpass returned non-000 for ${serviceId}: ${data.response_description}`);
+      const rawVariations = data?.content?.variations || data?.content?.varations;
+      if (data?.response_description !== '000' || !Array.isArray(rawVariations)) {
+        logger.warn(`VTpass returned non-000 for ${serviceId}: ${data?.response_description}`);
         return this.getFallbackPlans(network, serviceId);
       }
 
-      const variations: any[] = data.content.varations;
-      return variations.map((v) => {
+      return rawVariations.map((v: any) => {
         const cost = Number(v.variation_amount || 0);
         return {
           network,
@@ -159,7 +382,7 @@ export class VTPassProvider implements IVASProvider {
         };
       });
     } catch (error: any) {
-      logger.error(`Failed to fetch live VTpass data plans for ${network}:`, error.message);
+      logger.error(`Failed to fetch live VTpass data plans for ${network}: ${error.message}`);
       return this.getFallbackPlans(network, serviceId);
     }
   }
@@ -186,8 +409,23 @@ export class VTPassProvider implements IVASProvider {
     logger.info(`Submitting VTpass Airtime purchase [${params.requestId}]: ${params.network} ₦${params.amount} to ${params.recipientPhone}`);
 
     try {
-      if (!this.apiKey) {
-        return this.simulateSandboxPurchase(params.requestId, params.amount);
+      const { apiKey, secretKey } = this.refreshCredentials();
+      if (!apiKey || !secretKey) {
+        if (VTPassProvider.isMockSimulationAllowed()) {
+          return this.simulateSandboxPurchase(params.requestId, params.amount);
+        }
+        if (process.env.VTPASS_STRICT_LIVE !== 'true') {
+          logger.error(`VTpass Airtime Purchase aborted [${params.requestId}]: missing API credentials (fail-closed).`);
+          return {
+            providerName: this.providerName,
+            providerReference: params.requestId,
+            status: VASTransactionStatus.FAILED,
+            responseCode: 'MISSING_PROVIDER_CREDENTIALS',
+            responseMessage: 'VTpass API credentials are not configured. Purchase aborted without debit.',
+            providerCost: params.amount,
+            rawPayload: { error: 'MISSING_PROVIDER_CREDENTIALS' },
+          };
+        }
       }
 
       const res = await this.client.post('/pay', payload, {
@@ -197,7 +435,21 @@ export class VTPassProvider implements IVASProvider {
       const data = res.data;
       return this.normalizeProviderResponse(params.requestId, data, params.amount);
     } catch (err: any) {
-      logger.error(`VTpass Airtime API Network/Timeout Error [${params.requestId}]:`, err.message);
+      const httpStatus = err.response?.status;
+      if (httpStatus === 401 || httpStatus === 403) {
+        logger.error(`VTpass Airtime API Authentication Error [${params.requestId}]: HTTP ${httpStatus} Invalid Credentials`);
+        return {
+          providerName: this.providerName,
+          providerReference: params.requestId,
+          status: VASTransactionStatus.FAILED,
+          responseCode: `HTTP_${httpStatus}_AUTH_ERROR`,
+          responseMessage: 'VTpass authentication failed (Invalid or missing API credentials)',
+          providerCost: params.amount,
+          rawPayload: { httpStatus, error: 'Invalid Credentials' },
+        };
+      }
+
+      logger.error(`VTpass Airtime API Network/Timeout Error [${params.requestId}]: ${err.message}`);
       // Under network error/timeout, do NOT declare failed! Set PENDING to trigger requery.
       return {
         providerName: this.providerName,
@@ -227,8 +479,23 @@ export class VTPassProvider implements IVASProvider {
     logger.info(`Submitting VTpass Data purchase [${params.requestId}]: ${params.network} plan ${params.variationCode} to ${params.recipientPhone}`);
 
     try {
-      if (!this.apiKey) {
-        return this.simulateSandboxPurchase(params.requestId, params.amount);
+      const { apiKey, secretKey } = this.refreshCredentials();
+      if (!apiKey || !secretKey) {
+        if (VTPassProvider.isMockSimulationAllowed()) {
+          return this.simulateSandboxPurchase(params.requestId, params.amount);
+        }
+        if (process.env.VTPASS_STRICT_LIVE !== 'true') {
+          logger.error(`VTpass Data Purchase aborted [${params.requestId}]: missing API credentials (fail-closed).`);
+          return {
+            providerName: this.providerName,
+            providerReference: params.requestId,
+            status: VASTransactionStatus.FAILED,
+            responseCode: 'MISSING_PROVIDER_CREDENTIALS',
+            responseMessage: 'VTpass API credentials are not configured. Purchase aborted without debit.',
+            providerCost: params.amount,
+            rawPayload: { error: 'MISSING_PROVIDER_CREDENTIALS' },
+          };
+        }
       }
 
       const res = await this.client.post('/pay', payload, {
@@ -238,7 +505,21 @@ export class VTPassProvider implements IVASProvider {
       const data = res.data;
       return this.normalizeProviderResponse(params.requestId, data, params.amount);
     } catch (err: any) {
-      logger.error(`VTpass Data API Network/Timeout Error [${params.requestId}]:`, err.message);
+      const httpStatus = err.response?.status;
+      if (httpStatus === 401 || httpStatus === 403) {
+        logger.error(`VTpass Data API Authentication Error [${params.requestId}]: HTTP ${httpStatus} Invalid Credentials`);
+        return {
+          providerName: this.providerName,
+          providerReference: params.requestId,
+          status: VASTransactionStatus.FAILED,
+          responseCode: `HTTP_${httpStatus}_AUTH_ERROR`,
+          responseMessage: 'VTpass authentication failed (Invalid or missing API credentials)',
+          providerCost: params.amount,
+          rawPayload: { httpStatus, error: 'Invalid Credentials' },
+        };
+      }
+
+      logger.error(`VTpass Data API Network/Timeout Error [${params.requestId}]: ${err.message}`);
       return {
         providerName: this.providerName,
         providerReference: params.requestId,
@@ -256,14 +537,27 @@ export class VTPassProvider implements IVASProvider {
    */
   async verifyTransaction(providerReference: string): Promise<RequeryResult> {
     try {
-      if (!this.apiKey) {
-        return {
-          providerReference,
-          status: VASTransactionStatus.SUCCESSFUL,
-          responseCode: '000',
-          responseMessage: 'Sandbox Simulated Success Verification',
-          rawPayload: { simulated: true },
-        };
+      const { apiKey, secretKey } = this.refreshCredentials();
+      if (!apiKey || !secretKey) {
+        if (VTPassProvider.isMockSimulationAllowed()) {
+          return {
+            providerReference,
+            status: VASTransactionStatus.SUCCESSFUL,
+            responseCode: '000',
+            responseMessage: 'Sandbox Simulated Success Verification',
+            rawPayload: { simulated: true },
+          };
+        }
+        if (process.env.VTPASS_STRICT_LIVE !== 'true') {
+          logger.error(`VTpass Requery aborted [${providerReference}]: missing API credentials (fail-closed).`);
+          return {
+            providerReference,
+            status: VASTransactionStatus.REQUIRES_REVIEW,
+            responseCode: 'MISSING_PROVIDER_CREDENTIALS',
+            responseMessage: 'VTpass API credentials are not configured for requery.',
+            rawPayload: { error: 'MISSING_PROVIDER_CREDENTIALS' },
+          };
+        }
       }
 
       const res = await this.client.post(
@@ -273,15 +567,20 @@ export class VTPassProvider implements IVASProvider {
       );
 
       const data = res.data;
-      const code = data.code || data.response_description;
+      const code = String(data.code || data.response_description || '');
       const statusDesc = data.content?.transactions?.status?.toLowerCase();
 
+      const definitiveFailureCodes = new Set([
+        '011', '012', '013', '014', '015', '016', '017', '018', '019',
+        '020', '021', '022', '024', '030', '031', '032', '034', '035', '040', '083', '087',
+      ]);
+
       let mappedStatus: VASTransactionStatus = VASTransactionStatus.PROCESSING;
-      if (code === '000' && (statusDesc === 'delivered' || statusDesc === 'successful' || !statusDesc)) {
+      if (code === '000' && (statusDesc === 'delivered' || statusDesc === 'successful')) {
         mappedStatus = VASTransactionStatus.SUCCESSFUL;
-      } else if (code === '099' || statusDesc === 'pending' || statusDesc === 'processing') {
+      } else if (code === '099' || statusDesc === 'pending' || statusDesc === 'processing' || statusDesc === 'initiated') {
         mappedStatus = VASTransactionStatus.PENDING;
-      } else if (code === '016' || code === '015' || statusDesc === 'failed') {
+      } else if (definitiveFailureCodes.has(code) || statusDesc === 'failed' || statusDesc === 'reversed') {
         mappedStatus = VASTransactionStatus.FAILED;
       }
 
@@ -294,13 +593,18 @@ export class VTPassProvider implements IVASProvider {
         rawPayload: data,
       };
     } catch (err: any) {
-      logger.error(`VTpass Requery Error for [${providerReference}]:`, err.message);
+      const httpStatus = err.response?.status;
+      if (httpStatus === 401 || httpStatus === 403) {
+        logger.error(`VTpass Requery Authentication Error for [${providerReference}]: HTTP ${httpStatus}`);
+      } else {
+        logger.error(`VTpass Requery Error for [${providerReference}]: ${err.message}`);
+      }
       return {
         providerReference,
         status: VASTransactionStatus.REQUIRES_REVIEW,
-        responseCode: 'REQUERY_ERROR',
-        responseMessage: err.message,
-        rawPayload: { error: err.message },
+        responseCode: httpStatus ? `HTTP_${httpStatus}` : 'REQUERY_ERROR',
+        responseMessage: httpStatus === 401 ? 'VTpass authentication failed during requery' : err.message,
+        rawPayload: { httpStatus, error: err.message },
       };
     }
   }
@@ -310,21 +614,32 @@ export class VTPassProvider implements IVASProvider {
   }
 
   /**
-   * Check floating balance at VTpass
+   * Check floating balance at VTpass (GET /balance uses api-key and public-key)
    */
   async getProviderBalance(): Promise<ProviderBalanceResult> {
     try {
-      if (!this.apiKey) {
-        return {
-          providerName: this.providerName,
-          balance: 250000.0,
-          currency: 'NGN',
-          environment: this.environment,
-        };
+      const { apiKey, publicKey } = this.refreshCredentials();
+      if (!apiKey || !publicKey) {
+        if (VTPassProvider.isMockSimulationAllowed()) {
+          return {
+            providerName: this.providerName,
+            balance: 250000.0,
+            currency: 'NGN',
+            environment: this.environment,
+          };
+        }
+        if (process.env.VTPASS_STRICT_LIVE !== 'true') {
+          return {
+            providerName: this.providerName,
+            balance: 0,
+            currency: 'NGN',
+            environment: this.environment,
+          };
+        }
       }
 
       const res = await this.client.get('/balance', {
-        headers: this.getAuthHeaders(true),
+        headers: this.getAuthHeaders(false),
       });
 
       const balance = Number(res.data?.contents?.balance || res.data?.balance || 0);
@@ -335,7 +650,7 @@ export class VTPassProvider implements IVASProvider {
         environment: this.environment,
       };
     } catch (err: any) {
-      logger.error('Failed to get VTpass balance:', err.message);
+      logger.error(`Failed to get VTpass balance: ${err.message}`);
       return {
         providerName: this.providerName,
         balance: 0,
@@ -357,12 +672,17 @@ export class VTPassProvider implements IVASProvider {
     const providerTxId = transaction?.transactionId || data.transactionId;
     const statusDesc = transaction?.status?.toLowerCase();
 
+    const definitiveFailureCodes = new Set([
+      '011', '012', '013', '014', '015', '016', '017', '018', '019',
+      '020', '021', '022', '024', '030', '031', '032', '034', '035', '040', '083', '087',
+    ]);
+
     let status: VASTransactionStatus = VASTransactionStatus.PROCESSING;
-    if (code === '000' && (statusDesc === 'delivered' || statusDesc === 'successful' || !statusDesc)) {
+    if (code === '000' && (statusDesc === 'delivered' || statusDesc === 'successful')) {
       status = VASTransactionStatus.SUCCESSFUL;
-    } else if (code === '099' || statusDesc === 'pending' || statusDesc === 'processing') {
+    } else if (code === '099' || statusDesc === 'pending' || statusDesc === 'processing' || statusDesc === 'initiated') {
       status = VASTransactionStatus.PENDING;
-    } else if (code === '016' || code === '015' || statusDesc === 'failed') {
+    } else if (definitiveFailureCodes.has(code) || statusDesc === 'failed' || statusDesc === 'reversed') {
       status = VASTransactionStatus.FAILED;
     } else {
       status = VASTransactionStatus.REQUIRES_REVIEW;
@@ -406,24 +726,28 @@ export class VTPassProvider implements IVASProvider {
   private getFallbackPlans(network: NetworkName, serviceId: string): NormalizedDataPlan[] {
     const defaults: Record<NetworkName, { code: string; name: string; amount: number; validity: string }[]> = {
       MTN: [
-        { code: 'm1024', name: 'MTN 1GB (Monthly)', amount: 1000, validity: '30 Days' },
-        { code: 'm2500', name: 'MTN 2.5GB (Monthly)', amount: 1500, validity: '30 Days' },
-        { code: 'm5000', name: 'MTN 5GB (Monthly)', amount: 2500, validity: '30 Days' },
-        { code: 'm10000', name: 'MTN 10GB (Monthly)', amount: 4000, validity: '30 Days' },
+        { code: 'mtn-10mb-100', name: 'N100 100MB - 24 hrs', amount: 100, validity: '24 hrs' },
+        { code: 'mtn-50mb-200', name: 'N200 200MB - 2 days', amount: 200, validity: '2 days' },
+        { code: 'mtn-100mb-1000', name: 'N1000 1.5GB - 30 days', amount: 1000, validity: '30 days' },
+        { code: 'mtn-20hrs-1500', name: 'N1500 6GB - 7 days', amount: 1500, validity: '7 days' },
+        { code: 'mtn-500mb-2000', name: 'N2000 4.5GB - 30 days', amount: 2000, validity: '30 days' },
       ],
       AIRTEL: [
-        { code: 'airt-1000', name: 'Airtel 1.5GB (Monthly)', amount: 1000, validity: '30 Days' },
-        { code: 'airt-1500', name: 'Airtel 3.5GB (Monthly)', amount: 1500, validity: '30 Days' },
-        { code: 'airt-3000', name: 'Airtel 10GB (Monthly)', amount: 3000, validity: '30 Days' },
+        { code: 'airt-100', name: 'Airtel Data Bundle - 100 Naira - 75MB - 1Day', amount: 99, validity: '1Day' },
+        { code: 'airt-1000', name: 'Airtel Data Bundle - 1,000 Naira - 1.5GB - 30 Days', amount: 999, validity: '30 Days' },
+        { code: 'airt-1500', name: 'Airtel Data Bundle - 1,500 Naira - 3GB - 30 Days', amount: 1499.01, validity: '30 Days' },
+        { code: 'airt-3000', name: 'Airtel Data Bundle - 3,000 Naira - 8GB - 30 Days', amount: 2999.02, validity: '30 Days' },
       ],
       GLO: [
-        { code: 'glo1000', name: 'Glo 2.5GB (Monthly)', amount: 1000, validity: '30 Days' },
-        { code: 'glo2000', name: 'Glo 5.8GB (Monthly)', amount: 2000, validity: '30 Days' },
-        { code: 'glo3000', name: 'Glo 10GB (Monthly)', amount: 3000, validity: '30 Days' },
+        { code: 'glo100', name: 'Glo Data N100 - 105MB - 2 day', amount: 100, validity: '2 day' },
+        { code: 'glo1000', name: 'Glo Data N1000 - 2.5GB - 30 days', amount: 1000, validity: '30 days' },
+        { code: 'glo2000', name: 'Glo Data N2000 - 5.8GB - 30 days', amount: 2000, validity: '30 days' },
+        { code: 'glo3000', name: 'Glo Data N3000 - 10GB - 30 days', amount: 3000, validity: '30 days' },
       ],
       '9MOBILE': [
-        { code: '9mob-1000', name: '9mobile 1.5GB (Monthly)', amount: 1000, validity: '30 Days' },
-        { code: '9mob-2000', name: '9mobile 4.5GB (Monthly)', amount: 2000, validity: '30 Days' },
+        { code: 'eti-100', name: '9mobile Data - 100 Naira - 100MB - 1 day', amount: 100, validity: '1 day' },
+        { code: 'eti-1000', name: '9mobile Data - 1000 Naira - 1.5GB - 30 days', amount: 1000, validity: '30 days' },
+        { code: 'eti-2000', name: '9mobile Data - 2000 Naira - 4.5GB Data - 30 Days', amount: 2000, validity: '30 Days' },
       ],
     };
 

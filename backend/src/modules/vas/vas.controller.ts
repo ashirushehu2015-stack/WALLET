@@ -72,10 +72,27 @@ export class VASController {
         idempotencyKey,
       });
 
+      if (!result || result.status === 'FAILED') {
+        return res.status(400).json({
+          success: false,
+          message: result?.failureReason || result?.providerResponseMessage || 'Airtime purchase failed at provider.',
+          data: result ? { ...result, reference: result.internalReference } : null,
+        });
+      }
+
+      if (result.status !== 'SUCCESSFUL') {
+        return res.status(202).json({
+          success: true,
+          status: result.status,
+          message: 'Airtime purchase is pending provider confirmation. Wallet reservation hold remains active.',
+          data: { ...result, reference: result.internalReference },
+        });
+      }
+
       return res.json({
         success: true,
         message: 'Airtime purchase processed successfully.',
-        data: result,
+        data: { ...result, reference: result.internalReference },
       });
     } catch (error: any) {
       return res.status(400).json({ success: false, message: error.message });
@@ -130,10 +147,27 @@ export class VASController {
         idempotencyKey,
       });
 
+      if (!result || result.status === 'FAILED') {
+        return res.status(400).json({
+          success: false,
+          message: result?.failureReason || result?.providerResponseMessage || 'Mobile data purchase failed at provider.',
+          data: result ? { ...result, reference: result.internalReference } : null,
+        });
+      }
+
+      if (result.status !== 'SUCCESSFUL') {
+        return res.status(202).json({
+          success: true,
+          status: result.status,
+          message: 'Mobile data purchase is pending provider confirmation. Wallet reservation hold remains active.',
+          data: { ...result, reference: result.internalReference },
+        });
+      }
+
       return res.json({
         success: true,
         message: 'Mobile data subscription processed successfully.',
-        data: result,
+        data: { ...result, reference: result.internalReference },
       });
     } catch (error: any) {
       return res.status(400).json({ success: false, message: error.message });
@@ -234,28 +268,33 @@ export class VASController {
 
   /**
    * POST /api/v1/vas/transactions/:reference/requery
+   * Customer-scoped requery: strictly verifies transaction belongs to req.user.id (IDOR protection).
    */
   static async requeryTransaction(req: AuthenticatedRequest, res: Response) {
     try {
+      const userId = req.user!.id;
       const { reference } = req.params;
-      const result = await VASTransactionService.requeryTransaction(reference);
+      const result = await VASTransactionService.requeryTransaction(reference, userId);
       return res.json({ success: true, data: result });
     } catch (error: any) {
-      return res.status(400).json({ success: false, message: error.message });
+      const statusCode = /not found/i.test(error.message) ? 404 : 400;
+      return res.status(statusCode).json({ success: false, message: error.message });
     }
   }
 
   /**
    * POST /api/v1/vas/pin/set
+   * Overwriting an existing PIN requires currentPin or account password verification.
    */
   static async setTransactionPin(req: AuthenticatedRequest, res: Response) {
     try {
       const userId = req.user!.id;
-      const { pin } = req.body;
-      await VASTransactionService.setTransactionPin(userId, pin);
+      const { pin, currentPin, password } = req.body;
+      await VASTransactionService.setTransactionPin(userId, pin, { currentPin, password });
       return res.json({ success: true, message: 'Transaction PIN configured successfully.' });
     } catch (error: any) {
-      return res.status(400).json({ success: false, message: error.message });
+      const statusCode = /verification|incorrect|locked|without verification/i.test(error.message) ? 403 : 400;
+      return res.status(statusCode).json({ success: false, message: error.message });
     }
   }
 }
