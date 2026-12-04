@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { X } from "lucide-react";
 import BottomTabs from "./components/BottomTabs";
 import HomeScreen from "./screens/HomeScreen";
@@ -49,7 +49,7 @@ type PendingAction =
       amount: number;
       packageTitle?: string;
     }
-  | { type: "vas_airtime"; network: string; recipientPhone: string; amount: number }
+  | { type: "vas_airtime"; network: string; recipientPhone: string; amount: number; idempotencyKey: string }
   | {
       type: "vas_data";
       network: string;
@@ -58,6 +58,7 @@ type PendingAction =
       serviceId?: string;
       amount: number;
       planName: string;
+      idempotencyKey: string;
     }
   | { type: "card_fund"; cardId: string; amount: number }
   | { type: "card_create"; cardType: "VISA" | "MASTERCARD"; currency: "NGN" | "USD"; initialFund: number }
@@ -183,12 +184,20 @@ export default function App() {
     setPinOpen(true);
   };
 
+  const vasSubmittingRef = useRef(false);
+
+  const createIntentKey = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `vas_${crypto.randomUUID()}`
+      : `vas_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
   const requestAirtime = (params: { network: string; recipientPhone: string; amount: number }) => {
     setPending({
       type: "vas_airtime",
       network: params.network,
       recipientPhone: params.recipientPhone,
       amount: params.amount,
+      idempotencyKey: createIntentKey(),
     });
     setServicesOpen(false);
     setPinOpen(true);
@@ -210,6 +219,7 @@ export default function App() {
       serviceId: params.serviceId,
       amount: params.amount,
       planName: params.planName,
+      idempotencyKey: createIntentKey(),
     });
     setServicesOpen(false);
     setPinOpen(true);
@@ -268,45 +278,75 @@ export default function App() {
     setPinOpen(false);
     if (!pending) return;
 
-    const pinToUse = enteredPin || "1234";
+    if ((pending.type === "vas_airtime" || pending.type === "vas_data") && vasSubmittingRef.current) {
+      return;
+    }
+
+    const pinToUse = enteredPin?.trim();
+    if ((pending.type === "vas_airtime" || pending.type === "vas_data") && (!pinToUse || !/^\d{4}$/.test(pinToUse))) {
+      setSuccess({
+        title: "Transaction Failed",
+        message: "A valid 4-digit transaction PIN is required.",
+      });
+      setPending(null);
+      return;
+    }
 
     try {
       if (pending.type === "vas_airtime") {
+        vasSubmittingRef.current = true;
         const res = await purchaseAirtime({
           network: pending.network,
           recipientPhone: pending.recipientPhone,
           amount: pending.amount,
-          pin: pinToUse,
+          pin: pinToUse!,
+          idempotencyKey: pending.idempotencyKey,
         });
         await refresh();
-        if (res.receipt) {
+        if (res.isPending) {
+          setSuccess({
+            title: "Airtime Purchase Pending",
+            amount: pending.amount,
+            reference: res.reference || res.internalReference,
+            message: `Your ₦${pending.amount.toLocaleString()} airtime order to ${pending.recipientPhone} is awaiting provider confirmation. Funds remain safely reserved.`,
+          });
+        } else if (res.receipt) {
           setVasReceipt(res.receipt);
           setVasReceiptOpen(true);
         } else {
           setSuccess({
             title: "Airtime Recharged",
             amount: pending.amount,
-            reference: res.reference,
+            reference: res.reference || res.internalReference,
             message: `Successfully sent ₦${pending.amount.toLocaleString()} airtime to ${pending.recipientPhone}`,
           });
         }
       } else if (pending.type === "vas_data") {
+        vasSubmittingRef.current = true;
         const res = await purchaseData({
           network: pending.network,
           recipientPhone: pending.recipientPhone,
           variationCode: pending.variationCode,
           serviceId: pending.serviceId,
-          pin: pinToUse,
+          pin: pinToUse!,
+          idempotencyKey: pending.idempotencyKey,
         });
         await refresh();
-        if (res.receipt) {
+        if (res.isPending) {
+          setSuccess({
+            title: "Data Purchase Pending",
+            amount: pending.amount,
+            reference: res.reference || res.internalReference,
+            message: `Your ${pending.planName} order for ${pending.recipientPhone} is awaiting provider confirmation. Funds remain safely reserved.`,
+          });
+        } else if (res.receipt) {
           setVasReceipt(res.receipt);
           setVasReceiptOpen(true);
         } else {
           setSuccess({
             title: "Data Plan Activated",
             amount: pending.amount,
-            reference: res.reference,
+            reference: res.reference || res.internalReference,
             message: `Successfully activated ${pending.planName} for ${pending.recipientPhone}`,
           });
         }
@@ -372,6 +412,7 @@ export default function App() {
         message: e.message || "Something went wrong",
       });
     } finally {
+      vasSubmittingRef.current = false;
       setPending(null);
     }
   };
