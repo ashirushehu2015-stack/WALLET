@@ -219,16 +219,27 @@ export class WalletService {
       // 2. Compute Sender's Authoritative Live Available Balance
       const liveSenderLedgerBalance = await LedgerService.getAccountBalance(senderWallet.ledgerAccountId, tx);
 
-      const pendingWithdrawals = await tx.withdrawal.aggregate({
-        where: {
-          userId: senderId,
-          status: { in: [WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING] },
-        },
-        _sum: { amount: true, fee: true },
-      });
+      const [pendingWithdrawals, pendingVas] = await Promise.all([
+        tx.withdrawal.aggregate({
+          where: {
+            userId: senderId,
+            status: { in: [WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING] },
+          },
+          _sum: { amount: true, fee: true },
+        }),
+        tx.vASTransaction.aggregate({
+          where: {
+            userId: senderId,
+            status: { in: [VASTransactionStatus.RESERVED, VASTransactionStatus.PROCESSING, VASTransactionStatus.PENDING] },
+          },
+          _sum: { totalAmount: true },
+        }),
+      ]);
 
       const senderPendingHold =
-        Number(pendingWithdrawals._sum.amount || 0) + Number(pendingWithdrawals._sum.fee || 0);
+        Number(pendingWithdrawals._sum.amount || 0) +
+        Number(pendingWithdrawals._sum.fee || 0) +
+        Number(pendingVas._sum.totalAmount || 0);
       const senderAvailable = liveSenderLedgerBalance - senderPendingHold;
 
       if (senderAvailable < amount) {
@@ -352,17 +363,28 @@ export class WalletService {
       // 2. Compute Authoritative Live Ledger Balance from ledger_postings
       const liveLedgerBalance = await LedgerService.getAccountBalance(walletRow.ledgerAccountId, tx);
 
-      // 3. Compute Pending Holds from active processing withdrawals
-      const pendingWithdrawals = await tx.withdrawal.aggregate({
-        where: {
-          userId,
-          status: { in: [WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING] },
-        },
-        _sum: { amount: true, fee: true },
-      });
+      // 3. Compute Pending Holds from active processing withdrawals and pending VAS reservations
+      const [pendingWithdrawals, pendingVas] = await Promise.all([
+        tx.withdrawal.aggregate({
+          where: {
+            userId,
+            status: { in: [WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING] },
+          },
+          _sum: { amount: true, fee: true },
+        }),
+        tx.vASTransaction.aggregate({
+          where: {
+            userId,
+            status: { in: [VASTransactionStatus.RESERVED, VASTransactionStatus.PROCESSING, VASTransactionStatus.PENDING] },
+          },
+          _sum: { totalAmount: true },
+        }),
+      ]);
 
       const totalPendingHold =
-        Number(pendingWithdrawals._sum.amount || 0) + Number(pendingWithdrawals._sum.fee || 0);
+        Number(pendingWithdrawals._sum.amount || 0) +
+        Number(pendingWithdrawals._sum.fee || 0) +
+        Number(pendingVas._sum.totalAmount || 0);
 
       const netAvailableBalance = liveLedgerBalance - totalPendingHold;
 
