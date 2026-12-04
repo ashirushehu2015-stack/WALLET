@@ -156,19 +156,28 @@ export class VASService {
    * Full catalogue sync across all networks
    */
   static async syncFullCatalogue(): Promise<{ syncedNetworks: string[]; totalPlans: number }> {
+    const provider = VASProviderFactory.getDefaultProvider();
+    const envVerification =
+      typeof (provider as any).verifyEnvironmentConfig === 'function'
+        ? (provider as any).verifyEnvironmentConfig()
+        : { baseUrl: 'https://sandbox.vtpass.com/api', environment: 'sandbox' };
+
     const providerRecord = await prisma.vASProvider.upsert({
       where: { name: 'VTPASS' },
-      update: { lastHealthCheck: new Date() },
+      update: {
+        baseUrl: envVerification.baseUrl,
+        environment: envVerification.environment,
+        lastHealthCheck: new Date(),
+      },
       create: {
         name: 'VTPASS',
-        baseUrl: process.env.VTPASS_BASE_URL || 'https://sandbox.vtpass.com/api',
-        environment: process.env.VTPASS_ENVIRONMENT || 'sandbox',
+        baseUrl: envVerification.baseUrl,
+        environment: envVerification.environment,
         isActive: true,
       },
     });
 
     const networks: NetworkName[] = ['MTN', 'AIRTEL', 'GLO', '9MOBILE'];
-    const provider = VASProviderFactory.getDefaultProvider();
     let total = 0;
 
     for (const net of networks) {

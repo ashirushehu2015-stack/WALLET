@@ -6,12 +6,18 @@
   "scripts": {
     "build": "npx --yes prisma@5.10.0 generate && npx --yes tsc",
     "render-build": "npx --yes prisma@5.10.0 generate && npx --yes tsc",
-    "db:sync": "node prisma/ensure-schema.js && prisma db push --skip-generate",
-    "start": "npm run db:sync && node prisma/seed.js && node dist/server.js",
+    "db:migrate:deploy": "node prisma/ensure-schema.js && npx --yes prisma@5.10.0 migrate deploy",
+    "db:seed": "node prisma/seed.js",
+    "db:sync:dev": "node prisma/ensure-schema.js && prisma db push --skip-generate",
+    "start": "node dist/server.js",
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "seed": "ts-node prisma/seed.ts"
+    "seed": "ts-node prisma/seed.ts",
+    "vtpass:verify": "ts-node scripts/verify-vtpass-sandbox.ts",
+    "vtpass:test:airtime": "ts-node scripts/test-vtpass-airtime-auth.ts",
+    "vtpass:test:data": "ts-node scripts/test-vtpass-data-auth.ts",
+    "vtpass:test:unit": "ts-node scripts/test-vas-unit.ts"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

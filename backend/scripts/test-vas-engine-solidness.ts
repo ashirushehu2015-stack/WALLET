@@ -147,7 +147,7 @@ async function runVASEngineSolidnessTests() {
 
     // Verify Journal Entry for this transaction
     const journal = await prisma.journalEntry.findUnique({
-      where: { reference: `VAS-JRN-${testTx.internalReference}` },
+      where: { reference: `VAS-${testTx.internalReference}` },
       include: { postings: { include: { ledgerAccount: true } } },
     });
 
@@ -177,8 +177,8 @@ async function runVASEngineSolidnessTests() {
       'SYSTEM_TESTER'
     );
 
-    assert(refundResult.refundRecord.status === 'SUCCESSFUL', 'Compensating refund completed');
-    assert(Number(refundResult.refundRecord.amount) === 1000, 'Refunded amount matches full customer face value (₦1,000)');
+    assert(refundResult.status === 'SUCCESSFUL', 'Compensating refund completed');
+    assert(Number(refundResult.amount) === 1000, 'Refunded amount matches full customer face value (₦1,000)');
 
     // Verify that attempting a duplicate refund throws an error
     let duplicatePrevented = false;
