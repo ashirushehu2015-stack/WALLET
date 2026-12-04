@@ -6,18 +6,11 @@ import { WalletService } from '../services/wallet.service';
 import { KYCService } from '../services/kyc.service';
 import { PasswordResetService } from '../services/password-reset.service';
 import { LoginThrottlingService } from '../services/login-throttle.service';
-import { AuthenticatedRequest } from '../middlewares/auth';
+import { AuthenticatedRequest, resolveJwtSecret } from '../middlewares/auth';
 
 export class AuthController {
   private static getJwtSecret(): string {
-    const secret = process.env.JWT_SECRET;
-    if (!secret || secret === 'secret') {
-      if (process.env.NODE_ENV === 'production') {
-        throw new Error('Fatal Security Error: JWT_SECRET environment variable must be configured in production with at least 32 characters.');
-      }
-      return 'development_fallback_secret_key_32_chars_min';
-    }
-    return secret;
+    return resolveJwtSecret();
   }
 
   static async register(req: Request, res: Response) {

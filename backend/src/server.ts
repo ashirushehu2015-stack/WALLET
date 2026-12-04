@@ -4,11 +4,15 @@ dotenv.config();
 import app from './app';
 import { logger } from './config/logger';
 import { prisma } from './config/db';
+import { resolveJwtSecret } from './middlewares/auth';
 
 const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
+    // Fail fast on startup in production if JWT_SECRET is missing or insecure
+    resolveJwtSecret();
+
     await prisma.$connect();
     logger.info('✅ PostgreSQL Database connected successfully');
 

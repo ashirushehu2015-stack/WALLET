@@ -4,11 +4,12 @@ import { logger } from './logger';
 export function getCorsOptions(): cors.CorsOptions {
   const isProduction = process.env.NODE_ENV === 'production';
 
-  // 1. Production authorized domains
+  // 1. Production authorized domains (strict allowlist — no wildcards)
   const defaultProductionOrigins = [
     'https://app.mangapay.ng',
     'https://admin.mangapay.ng',
     'https://portal.mangapay.ng',
+    'https://wallet-nu-ten-73.vercel.app',
   ];
 
   // 2. Development & Test localhost domains

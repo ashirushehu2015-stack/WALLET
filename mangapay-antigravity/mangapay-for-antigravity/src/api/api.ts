@@ -707,24 +707,28 @@ export async function getVASDataPlans(network: string): Promise<VASDataPlan[]> {
 
   const fallbacks: Record<string, VASDataPlan[]> = {
     MTN: [
-      { network: "MTN", serviceId: "mtn-data", variationCode: "m1024", name: "MTN 1GB (Monthly)", dataAllowance: "1GB", validity: "30 Days", providerCost: 1000, sellingPrice: 1000, isActive: true },
-      { network: "MTN", serviceId: "mtn-data", variationCode: "m2500", name: "MTN 2.5GB (Monthly)", dataAllowance: "2.5GB", validity: "30 Days", providerCost: 1500, sellingPrice: 1500, isActive: true },
-      { network: "MTN", serviceId: "mtn-data", variationCode: "m5000", name: "MTN 5GB (Monthly)", dataAllowance: "5GB", validity: "30 Days", providerCost: 2500, sellingPrice: 2500, isActive: true },
-      { network: "MTN", serviceId: "mtn-data", variationCode: "m10000", name: "MTN 10GB (Monthly)", dataAllowance: "10GB", validity: "30 Days", providerCost: 4000, sellingPrice: 4000, isActive: true },
+      { network: "MTN", serviceId: "mtn-data", variationCode: "mtn-10mb-100", name: "N100 100MB - 24 hrs", dataAllowance: "100MB", validity: "24 hrs", providerCost: 100, sellingPrice: 100, isActive: true },
+      { network: "MTN", serviceId: "mtn-data", variationCode: "mtn-50mb-200", name: "N200 200MB - 2 days", dataAllowance: "200MB", validity: "2 days", providerCost: 200, sellingPrice: 200, isActive: true },
+      { network: "MTN", serviceId: "mtn-data", variationCode: "mtn-100mb-1000", name: "N1000 1.5GB - 30 days", dataAllowance: "1.5GB", validity: "30 days", providerCost: 1000, sellingPrice: 1000, isActive: true },
+      { network: "MTN", serviceId: "mtn-data", variationCode: "mtn-20hrs-1500", name: "N1500 6GB - 7 days", dataAllowance: "6GB", validity: "7 days", providerCost: 1500, sellingPrice: 1500, isActive: true },
+      { network: "MTN", serviceId: "mtn-data", variationCode: "mtn-500mb-2000", name: "N2000 4.5GB - 30 days", dataAllowance: "4.5GB", validity: "30 days", providerCost: 2000, sellingPrice: 2000, isActive: true },
     ],
     AIRTEL: [
-      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-1000", name: "Airtel 1.5GB (Monthly)", dataAllowance: "1.5GB", validity: "30 Days", providerCost: 1000, sellingPrice: 1000, isActive: true },
-      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-1500", name: "Airtel 3.5GB (Monthly)", dataAllowance: "3.5GB", validity: "30 Days", providerCost: 1500, sellingPrice: 1500, isActive: true },
-      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-3000", name: "Airtel 10GB (Monthly)", dataAllowance: "10GB", validity: "30 Days", providerCost: 3000, sellingPrice: 3000, isActive: true },
+      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-100", name: "Airtel Data Bundle - 100 Naira - 75MB - 1Day", dataAllowance: "75MB", validity: "1Day", providerCost: 99, sellingPrice: 99, isActive: true },
+      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-1000", name: "Airtel Data Bundle - 1,000 Naira - 1.5GB - 30 Days", dataAllowance: "1.5GB", validity: "30 Days", providerCost: 999, sellingPrice: 999, isActive: true },
+      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-1500", name: "Airtel Data Bundle - 1,500 Naira - 3GB - 30 Days", dataAllowance: "3GB", validity: "30 Days", providerCost: 1499.01, sellingPrice: 1499.01, isActive: true },
+      { network: "AIRTEL", serviceId: "airtel-data", variationCode: "airt-3000", name: "Airtel Data Bundle - 3,000 Naira - 8GB - 30 Days", dataAllowance: "8GB", validity: "30 Days", providerCost: 2999.02, sellingPrice: 2999.02, isActive: true },
     ],
     GLO: [
-      { network: "GLO", serviceId: "glo-data", variationCode: "glo1000", name: "Glo 2.5GB (Monthly)", dataAllowance: "2.5GB", validity: "30 Days", providerCost: 1000, sellingPrice: 1000, isActive: true },
-      { network: "GLO", serviceId: "glo-data", variationCode: "glo2000", name: "Glo 5.8GB (Monthly)", dataAllowance: "5.8GB", validity: "30 Days", providerCost: 2000, sellingPrice: 2000, isActive: true },
-      { network: "GLO", serviceId: "glo-data", variationCode: "glo3000", name: "Glo 10GB (Monthly)", dataAllowance: "10GB", validity: "30 Days", providerCost: 3000, sellingPrice: 3000, isActive: true },
+      { network: "GLO", serviceId: "glo-data", variationCode: "glo100", name: "Glo Data N100 - 105MB - 2 day", dataAllowance: "105MB", validity: "2 day", providerCost: 100, sellingPrice: 100, isActive: true },
+      { network: "GLO", serviceId: "glo-data", variationCode: "glo1000", name: "Glo Data N1000 - 2.5GB - 30 days", dataAllowance: "2.5GB", validity: "30 days", providerCost: 1000, sellingPrice: 1000, isActive: true },
+      { network: "GLO", serviceId: "glo-data", variationCode: "glo2000", name: "Glo Data N2000 - 5.8GB - 30 days", dataAllowance: "5.8GB", validity: "30 days", providerCost: 2000, sellingPrice: 2000, isActive: true },
+      { network: "GLO", serviceId: "glo-data", variationCode: "glo3000", name: "Glo Data N3000 - 10GB - 30 days", dataAllowance: "10GB", validity: "30 days", providerCost: 3000, sellingPrice: 3000, isActive: true },
     ],
     "9MOBILE": [
-      { network: "9MOBILE", serviceId: "etisalat-data", variationCode: "9mob-1000", name: "9mobile 1.5GB (Monthly)", dataAllowance: "1.5GB", validity: "30 Days", providerCost: 1000, sellingPrice: 1000, isActive: true },
-      { network: "9MOBILE", serviceId: "etisalat-data", variationCode: "9mob-2000", name: "9mobile 4.5GB (Monthly)", dataAllowance: "4.5GB", validity: "30 Days", providerCost: 2000, sellingPrice: 2000, isActive: true },
+      { network: "9MOBILE", serviceId: "etisalat-data", variationCode: "eti-100", name: "9mobile Data - 100 Naira - 100MB - 1 day", dataAllowance: "100MB", validity: "1 day", providerCost: 100, sellingPrice: 100, isActive: true },
+      { network: "9MOBILE", serviceId: "etisalat-data", variationCode: "eti-1000", name: "9mobile Data - 1000 Naira - 1.5GB - 30 days", dataAllowance: "1.5GB", validity: "30 days", providerCost: 1000, sellingPrice: 1000, isActive: true },
+      { network: "9MOBILE", serviceId: "etisalat-data", variationCode: "eti-2000", name: "9mobile Data - 2000 Naira - 4.5GB Data - 30 Days", dataAllowance: "4.5GB", validity: "30 Days", providerCost: 2000, sellingPrice: 2000, isActive: true },
     ],
   };
 
@@ -736,22 +740,28 @@ export async function purchaseAirtime(data: {
   recipientPhone: string;
   amount: number;
   pin: string;
+  idempotencyKey?: string;
 }): Promise<any> {
+  const { idempotencyKey, ...payload } = data;
   const res = await fetch(`${API_BASE_URL}/vas/airtime/purchase`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-idempotency-key": generateIdempotencyKey(),
+      "x-idempotency-key": idempotencyKey || generateIdempotencyKey(),
       ...getAuthHeader(),
     },
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 
   const body = await res.json();
   if (!res.ok || !body.success) {
     throw new Error(body.message || "Airtime purchase failed.");
   }
-  return body.data;
+  return {
+    ...body.data,
+    httpStatus: res.status,
+    isPending: res.status === 202 || body.status === "PENDING" || body.data?.status === "PENDING",
+  };
 }
 
 export async function purchaseData(data: {
@@ -760,22 +770,28 @@ export async function purchaseData(data: {
   variationCode: string;
   serviceId?: string;
   pin: string;
+  idempotencyKey?: string;
 }): Promise<any> {
+  const { idempotencyKey, ...payload } = data;
   const res = await fetch(`${API_BASE_URL}/vas/data/purchase`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-idempotency-key": generateIdempotencyKey(),
+      "x-idempotency-key": idempotencyKey || generateIdempotencyKey(),
       ...getAuthHeader(),
     },
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 
   const body = await res.json();
   if (!res.ok || !body.success) {
     throw new Error(body.message || "Data subscription failed.");
   }
-  return body.data;
+  return {
+    ...body.data,
+    httpStatus: res.status,
+    isPending: res.status === 202 || body.status === "PENDING" || body.data?.status === "PENDING",
+  };
 }
 
 export async function getVASTransactionReceipt(reference: string): Promise<VASTxReceipt> {
